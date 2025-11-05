@@ -1,0 +1,318 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>WebSocket Client Example</title>
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            max-width: 1200px;
+            margin: 0 auto;
+            padding: 20px;
+            background: #1e1e1e;
+            color: #d4d4d4;
+        }
+        .container {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 20px;
+        }
+        .panel {
+            background: #252526;
+            border: 1px solid #3c3c3c;
+            border-radius: 4px;
+            padding: 20px;
+        }
+        h2 {
+            margin-top: 0;
+            color: #4ec9b0;
+        }
+        input, button, select {
+            padding: 8px;
+            margin: 5px 0;
+            border-radius: 4px;
+            border: 1px solid #3c3c3c;
+            background: #3c3c3c;
+            color: #d4d4d4;
+        }
+        button {
+            cursor: pointer;
+            background: #0e639c;
+            border: none;
+        }
+        button:hover {
+            background: #1177bb;
+        }
+        button:disabled {
+            background: #3c3c3c;
+            cursor: not-allowed;
+        }
+        #messages {
+            height: 300px;
+            overflow-y: auto;
+            background: #1e1e1e;
+            padding: 10px;
+            margin: 10px 0;
+            border: 1px solid #3c3c3c;
+            border-radius: 4px;
+            font-family: 'Courier New', monospace;
+            font-size: 12px;
+        }
+        .message {
+            margin: 5px 0;
+            padding: 5px;
+            border-left: 3px solid #4ec9b0;
+            background: #2d2d30;
+        }
+        .message.error {
+            border-left-color: #f48771;
+        }
+        .message.success {
+            border-left-color: #89d185;
+        }
+        .status {
+            padding: 10px;
+            border-radius: 4px;
+            margin: 10px 0;
+            font-weight: bold;
+        }
+        .status.connected {
+            background: #1e3a20;
+            color: #89d185;
+        }
+        .status.disconnected {
+            background: #3a1e1e;
+            color: #f48771;
+        }
+        .channels-list {
+            list-style: none;
+            padding: 0;
+        }
+        .channels-list li {
+            padding: 8px;
+            margin: 5px 0;
+            background: #2d2d30;
+            border-radius: 4px;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+        }
+        .presence-members {
+            font-size: 12px;
+            color: #808080;
+        }
+    </style>
+</head>
+<body>
+    <h1>WebSocket Client - RPG/VTT Sync</h1>
+
+    <div class="status" id="status">Disconnected</div>
+
+    <div class="container">
+        <div class="panel">
+            <h2>Connection</h2>
+            <input type="text" id="wsUrl" value="ws://localhost:8080/ws" style="width: 100%;">
+            <br>
+            <button id="connectBtn" onclick="connect()">Connect</button>
+            <button id="disconnectBtn" onclick="disconnect()" disabled>Disconnect</button>
+
+            <h2>Subscribe to Channel</h2>
+            <select id="channelType">
+                <option value="public">Public Channel</option>
+                <option value="private">Private Channel</option>
+                <option value="presence">Presence Channel</option>
+            </select>
+            <br>
+            <input type="text" id="channelName" placeholder="Channel name (e.g., game-room-1)">
+            <br>
+            <button onclick="subscribeChannel()" id="subscribeBtn" disabled>Subscribe</button>
+
+            <h2>Subscribed Channels</h2>
+            <ul class="channels-list" id="channelsList"></ul>
+        </div>
+
+        <div class="panel">
+            <h2>Send Event</h2>
+            <input type="text" id="eventChannel" placeholder="Channel name">
+            <br>
+            <input type="text" id="eventName" placeholder="Event name (e.g., client-dice-roll)">
+            <br>
+            <textarea id="eventData" placeholder='Event data (JSON)' style="width: 100%; height: 80px;">{"dice": "1d20", "result": 15}</textarea>
+            <br>
+            <button onclick="sendEvent()" id="sendBtn" disabled>Send Event</button>
+
+            <h2>Messages</h2>
+            <div id="messages"></div>
+            <button onclick="clearMessages()">Clear Messages</button>
+        </div>
+    </div>
+
+    <script>
+        let ws = null;
+        let socketId = null;
+        let subscribedChannels = new Set();
+
+        function addMessage(text, type = 'info') {
+            const messages = document.getElementById('messages');
+            const msg = document.createElement('div');
+            msg.className = `message ${type}`;
+            msg.textContent = `[${new Date().toLocaleTimeString()}] ${text}`;
+            messages.appendChild(msg);
+            messages.scrollTop = messages.scrollHeight;
+        }
+
+        function updateStatus(connected) {
+            const status = document.getElementById('status');
+            status.className = `status ${connected ? 'connected' : 'disconnected'}`;
+            status.textContent = connected ? `Connected (ID: ${socketId})` : 'Disconnected';
+
+            document.getElementById('connectBtn').disabled = connected;
+            document.getElementById('disconnectBtn').disabled = !connected;
+            document.getElementById('subscribeBtn').disabled = !connected;
+            document.getElementById('sendBtn').disabled = !connected;
+        }
+
+        function connect() {
+            const url = document.getElementById('wsUrl').value;
+            ws = new WebSocket(url);
+
+            ws.onopen = () => {
+                addMessage('Connected to server', 'success');
+            };
+
+            ws.onmessage = (event) => {
+                const data = JSON.parse(event.data);
+                addMessage(`Received: ${JSON.stringify(data, null, 2)}`);
+
+                if (data.event === 'connection:established') {
+                    socketId = data.data.socket_id;
+                    updateStatus(true);
+                } else if (data.event === 'subscription_succeeded' || data.event === 'presence:subscription_succeeded') {
+                    subscribedChannels.add(data.channel);
+                    updateChannelsList();
+                } else if (data.event === 'presence:member_added') {
+                    addMessage(`Member joined ${data.channel}: ${JSON.stringify(data.data)}`, 'success');
+                } else if (data.event === 'presence:member_removed') {
+                    addMessage(`Member left ${data.channel}: ${JSON.stringify(data.data)}`, 'error');
+                }
+            };
+
+            ws.onerror = (error) => {
+                addMessage('WebSocket error', 'error');
+                console.error(error);
+            };
+
+            ws.onclose = () => {
+                addMessage('Disconnected from server', 'error');
+                updateStatus(false);
+                subscribedChannels.clear();
+                updateChannelsList();
+                ws = null;
+                socketId = null;
+            };
+        }
+
+        function disconnect() {
+            if (ws) {
+                ws.close();
+            }
+        }
+
+        function subscribeChannel() {
+            const type = document.getElementById('channelType').value;
+            const name = document.getElementById('channelName').value.trim();
+
+            if (!name) {
+                addMessage('Please enter a channel name', 'error');
+                return;
+            }
+
+            let channelName;
+            if (type === 'private') {
+                channelName = name.startsWith('private-') ? name : `private-${name}`;
+            } else if (type === 'presence') {
+                channelName = name.startsWith('presence-') ? name : `presence-${name}`;
+            } else {
+                channelName = name;
+            }
+
+            const message = {
+                event: 'subscribe',
+                channel: channelName,
+                auth: 'dummy-auth-token', // In production, generate this on your backend
+            };
+
+            if (type === 'presence') {
+                message.channel_data = JSON.stringify({
+                    user_id: socketId,
+                    user_info: {
+                        name: `Player ${socketId.slice(0, 6)}`,
+                    }
+                });
+            }
+
+            ws.send(JSON.stringify(message));
+            addMessage(`Subscribing to ${channelName}...`);
+        }
+
+        function unsubscribeChannel(channelName) {
+            const message = {
+                event: 'unsubscribe',
+                channel: channelName
+            };
+
+            ws.send(JSON.stringify(message));
+            subscribedChannels.delete(channelName);
+            updateChannelsList();
+            addMessage(`Unsubscribed from ${channelName}`, 'success');
+        }
+
+        function updateChannelsList() {
+            const list = document.getElementById('channelsList');
+            list.innerHTML = '';
+
+            for (const channel of subscribedChannels) {
+                const li = document.createElement('li');
+                li.innerHTML = `
+                    <span>${channel}</span>
+                    <button onclick="unsubscribeChannel('${channel}')">Unsubscribe</button>
+                `;
+                list.appendChild(li);
+            }
+        }
+
+        function sendEvent() {
+            const channel = document.getElementById('eventChannel').value.trim();
+            const eventName = document.getElementById('eventName').value.trim();
+            const dataStr = document.getElementById('eventData').value.trim();
+
+            if (!channel || !eventName) {
+                addMessage('Please enter channel and event name', 'error');
+                return;
+            }
+
+            let data;
+            try {
+                data = dataStr ? JSON.parse(dataStr) : {};
+            } catch (e) {
+                addMessage('Invalid JSON data', 'error');
+                return;
+            }
+
+            const message = {
+                event: eventName,
+                channel: channel,
+                data: data
+            };
+
+            ws.send(JSON.stringify(message));
+            addMessage(`Sent event '${eventName}' to ${channel}`, 'success');
+        }
+
+        function clearMessages() {
+            document.getElementById('messages').innerHTML = '';
+        }
+    </script>
+</body>
+</html>

@@ -1,0 +1,19 @@
+{
+  "name": "app-websocket-server",
+  "version": "1.0.0",
+  "description": "A Pusher-like WebSocket server for RPG app and VTT data synchronization",
+  "main": "src/index.ts",
+  "type": "module",
+  "scripts": {
+    "dev": "bun --watch src/index.ts",
+    "start": "bun src/index.ts",
+    "build": "bun build src/index.ts --outdir ./dist --target bun"
+  },
+  "keywords": ["websocket", "realtime", "pusher", "rpg", "vtt"],
+  "author": "",
+  "license": "MIT",
+  "devDependencies": {
+    "@types/bun": "latest"
+  },
+  "dependencies": {}
+}
